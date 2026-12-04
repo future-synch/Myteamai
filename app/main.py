@@ -101,6 +101,13 @@ def login(req: LoginRequest):
     return result
 
 
+# Cheap "is this token still valid" check the workspace page probes on boot
+# (FS-76 blocker A): a bad token turns into a 401 before any UI paints.
+@app.get("/auth/verify")
+def verify_token(_: dict = Depends(require_auth)):
+    return {"status": "ok"}
+
+
 # ---------------------------------------------------------------------------
 # Classify (M1 — no external services)
 # ---------------------------------------------------------------------------
@@ -182,3 +189,7 @@ if os.path.isdir("frontend"):
     @app.get("/chat")
     def chat():
         return FileResponse("frontend/chat.html")
+
+    @app.get("/workspace")
+    def workspace():
+        return FileResponse("frontend/workspace.html")
