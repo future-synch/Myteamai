@@ -318,25 +318,44 @@ Feature: The new workspace page in a real browser (FS-76)
     And I fill in and submit the login form as the agent
     Then I am on the workspace page
 
-  Scenario: Signing in from / with no next still lands on /chat
+  # FS-83: default landing is /workspace. /chat stays reachable via ?next=/chat.
+  Scenario: Signing in from / with no next lands on /workspace
     When I open the login page at "/"
     And I fill in and submit the login form as the agent
-    Then I am on the chat page
+    Then I am on the workspace page
 
   Scenario: Signing in from /?next=/chat lands on /chat
     When I open the login page at "/?next=/chat"
     And I fill in and submit the login form as the agent
     Then I am on the chat page
 
-  Scenario: Signing in with an off-allowlist next falls back to /chat
+  Scenario: Signing in with an off-allowlist next falls back to /workspace
     When I open the login page at "/?next=/admin"
     And I fill in and submit the login form as the agent
-    Then I am on the chat page
+    Then I am on the workspace page
 
-  Scenario: Signing in with a cross-origin next falls back to /chat
+  Scenario: Signing in with a cross-origin next falls back to /workspace
     When I open the login page at "/?next=https://evil.example.com/"
     And I fill in and submit the login form as the agent
-    Then I am on the chat page
+    Then I am on the workspace page
+
+  # FS-83: harden the return path against open redirects. Any next that is not a
+  # same-origin path on the allowlist falls back to /workspace; it must never
+  # become the destination.
+  Scenario: Signing in with a protocol-relative next falls back to /workspace
+    When I open the login page at "/?next=//evil.example.com/path"
+    And I fill in and submit the login form as the agent
+    Then I am on the workspace page
+
+  Scenario: Signing in with a javascript: scheme next falls back to /workspace
+    When I open the login page at "/?next=javascript:alert(1)"
+    And I fill in and submit the login form as the agent
+    Then I am on the workspace page
+
+  Scenario: Signing in with a data: scheme next falls back to /workspace
+    When I open the login page at "/?next=data:text/html,x"
+    And I fill in and submit the login form as the agent
+    Then I am on the workspace page
 
   Scenario: An invalid token on /workspace clears and redirects to login with next=/workspace
     Given I have the token "not-a-real-jwt" stored
@@ -404,3 +423,33 @@ Feature: The new workspace page in a real browser (FS-76)
     And I open the welcome email preview
     Then the welcome email preview renders the html body in an iframe whose sandbox does not allow scripts
     And the iframe's body contains the text "View brochure"
+
+  # =========================================================================
+  # FS-83: no workspace shell visible until the token is validated.
+  # =========================================================================
+
+  # With no token, the inline bootstrap in workspace.html must redirect before
+  # the shell is built in the DOM. We prove this with a MutationObserver
+  # installed before the first navigation, flagging to sessionStorage (which
+  # survives the same-origin redirect) if any workspace shell node ever
+  # appears. Asserting on request counts for /static/workspace.* is unsafe —
+  # Chromium's speculative preload fetches those URLs even when the inline
+  # bootstrap calls location.replace and the script never executes.
+  Scenario: Opening /workspace with no stored session never paints the workspace shell
+    Given the browser records any paint of the workspace shell
+    When I open the workspace with no stored session
+    Then the current URL path and query are "/?next=/workspace"
+    And the workspace shell was never recorded
+
+  # With an invalid token, the bootstrap sets visibility:hidden on <html> before
+  # calling /auth/verify; we hold /auth/verify so we can observe the live style
+  # while the roundtrip is in flight, then let it return and confirm the
+  # redirect.
+  Scenario: Opening /workspace with an invalid token keeps the document hidden until /auth/verify answers
+    Given I have the token "not-a-real-jwt" stored
+    And the backend holds GET "/auth/verify" until I let it through
+    When I open the workspace
+    Then the document element is hidden
+    When I let the held request through
+    Then the current URL path and query are "/?next=/workspace"
+    And the browser's local storage is empty

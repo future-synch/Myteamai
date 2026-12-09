@@ -257,3 +257,27 @@ def step_post_sent_without_dispatch(sent_requests, path: str):
 def step_posts_in_order(sent_requests, first: str, second: str):
     posts = [r.path for r in sent_requests if r.method == "POST"]
     assert posts == [first, second], f"POST requests were {posts}"
+
+
+@then(parsers.parse('no request to "{path}" was made'))
+def step_no_request_to(sent_requests, path: str):
+    hits = [r for r in sent_requests if r.path == path]
+    assert hits == [], f"the page requested {path} ({[r.method for r in hits]})"
+
+
+# ---------------------------------------------------------------------------
+# Shared login-page steps (used by both e2e_workspace.feature for FS-76 and
+# e2e_current_chat.feature for FS-75 after FS-83 changed the default landing).
+# ---------------------------------------------------------------------------
+
+@when(parsers.parse('I open the login page at "{path_and_query}"'))
+def step_open_login_at(page: Page, path_and_query: str):
+    page.goto(path_and_query)
+    expect(page.locator("#submitBtn")).to_be_visible()
+
+
+@when("I fill in and submit the login form as the agent")
+def step_fill_submit_login(page: Page, agent_credentials: Credentials):
+    page.fill("#email", agent_credentials.email)
+    page.fill("#password", agent_credentials.password)
+    page.click("#submitBtn")
