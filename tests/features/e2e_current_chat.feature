@@ -12,8 +12,11 @@ Feature: The current chat page in a real browser (FS-75)
     When I open the chat page with no stored session
     Then I am on the login page
 
-  Scenario: A valid login lands on the chat page
-    When I sign in through the login page as the agent
+  # FS-83: the default landing is /workspace now, so a login that must land on
+  # /chat goes through /?next=/chat. /chat itself is unchanged.
+  Scenario: A valid login from /?next=/chat lands on the chat page
+    When I open the login page at "/?next=/chat"
+    And I fill in and submit the login form as the agent
     Then I am on the chat page
     And a session token is stored in the browser
 

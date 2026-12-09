@@ -212,6 +212,50 @@ def step_hold_backend(page: Page, held_routes: list[Route], path: str):
     page.route(f"**{path}", lambda route: held_routes.append(route))
 
 
+# FS-83: hold a GET for auth/verify, so the test can observe the shell while the
+# roundtrip is still in flight (POST version above is used by the register flow).
+@given(parsers.parse('the backend holds GET "{path}" until I let it through'))
+def step_hold_backend_get(page: Page, held_routes: list[Route], path: str):
+    page.route(f"**{path}", lambda route: held_routes.append(route))
+
+
+# FS-83: install a MutationObserver before the first navigation that flags
+# sessionStorage the moment any workspace shell node appears in the DOM.
+# sessionStorage survives the bootstrap's same-origin redirect, so a flag set
+# on /workspace is still readable after Playwright lands on /?next=/workspace.
+# Request-based assertions on /static/workspace.* don't work here: Chromium's
+# speculative preloader fetches the URLs even when the inline bootstrap calls
+# location.replace and the parser never reaches the <script> tag.
+_SHELL_WATCHER = """
+(() => {
+  if (window.__fs83ShellWatcher) return;
+  window.__fs83ShellWatcher = true;
+  const SELECTOR = '.topbar, .shell, #agent-input, [data-form=register]';
+  const flag = () => {
+    try { sessionStorage.setItem('__fs83_shell_seen', '1'); } catch (_) {}
+  };
+  const check = () => {
+    if (document.querySelector(SELECTOR)) flag();
+  };
+  check();
+  new MutationObserver(check).observe(document, {
+    childList: true, subtree: true,
+  });
+})();
+"""
+
+
+@given("the browser records any paint of the workspace shell")
+def step_record_shell_paint(page: Page):
+    page.add_init_script(_SHELL_WATCHER)
+
+
+@then("the workspace shell was never recorded")
+def step_shell_never_recorded(page: Page):
+    seen = page.evaluate("sessionStorage.getItem('__fs83_shell_seen')")
+    assert seen is None, "the workspace shell appeared in the DOM before the redirect"
+
+
 @given(parsers.parse('I have sent "{text}" from the agent box'))
 def step_have_sent(page: Page, text: str):
     page.fill("#agent-input", text)
@@ -686,20 +730,10 @@ def step_no_horizontal_scroll(page: Page):
 # FS-76 John comment 11514: new steps for demo blockers A, B and John's points
 # ===========================================================================
 
-# ---- When: login page and workspace navigation ----------------------------
-
-@when(parsers.parse('I open the login page at "{path_and_query}"'))
-def step_open_login_at(page: Page, path_and_query: str):
-    page.goto(path_and_query)
-    expect(page.locator("#submitBtn")).to_be_visible()
-
-
-@when("I fill in and submit the login form as the agent")
-def step_fill_submit_login(page: Page, agent_credentials):
-    page.fill("#email", agent_credentials.email)
-    page.fill("#password", agent_credentials.password)
-    page.click("#submitBtn")
-
+# ---- When: workspace navigation -------------------------------------------
+# Steps "I open the login page at ..." and "I fill in and submit the login
+# form as the agent" are shared and live in conftest.py (FS-83 moved them so
+# the FS-75 /chat feature can use them too).
 
 @when("I open the workspace")
 def step_open_workspace_plain(page: Page):
@@ -727,6 +761,18 @@ def step_on_workspace_page(page: Page):
 @then(parsers.parse('the current URL path and query are "{expected}"'))
 def step_current_url_pq(page: Page, base_url: str, expected: str):
     expect(page).to_have_url(f"{base_url}{expected}")
+
+
+# FS-83: the shell must not paint while the token is still being validated;
+# the bootstrap in workspace.html sets visibility:hidden on <html> for that
+# window. This checks the live inline style, not the computed style, because
+# the test observes the state while /auth/verify is held.
+@then("the document element is hidden")
+def step_document_hidden(page: Page):
+    visibility = page.evaluate("document.documentElement.style.visibility")
+    assert visibility == "hidden", (
+        f"document.documentElement.style.visibility is {visibility!r}, expected 'hidden'"
+    )
 
 
 # ---- When: register form, Gmail draft checkbox ---------------------------
