@@ -116,10 +116,18 @@ def agent_credentials() -> Credentials:
 
 @pytest.fixture
 def ui_login(page, agent_credentials: Credentials):
-    """Callable: sign in through the real login page (for tests about login)."""
-    def _ui_login(credentials: Credentials | None = None, *, wait_for_chat: bool = True) -> None:
+    """Callable: sign in through the real login page (for tests about login).
+
+    FS-83: ``wait_for_landing`` defaults to ``"/workspace"``. Pass ``None`` for
+    scenarios that expect the login to be refused (the page stays on ``/``).
+    """
+    def _ui_login(
+        credentials: Credentials | None = None,
+        *,
+        wait_for_landing: str | None = "/workspace",
+    ) -> None:
         sign_in_through_login_page(
-            page, credentials or agent_credentials, wait_for_chat=wait_for_chat
+            page, credentials or agent_credentials, wait_for_landing=wait_for_landing
         )
 
     return _ui_login
@@ -168,7 +176,7 @@ def step_sign_in_as_agent(ui_login):
 @when("I try to sign in through the login page with a wrong password")
 def step_sign_in_with_wrong_password(ui_login, agent_credentials: Credentials):
     wrong = Credentials(agent_credentials.email, "not-the-password")
-    ui_login(wrong, wait_for_chat=False)
+    ui_login(wrong, wait_for_landing=None)
 
 
 @when(parsers.parse('I click "{label}"'))

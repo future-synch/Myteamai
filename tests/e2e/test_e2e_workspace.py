@@ -256,6 +256,102 @@ def step_shell_never_recorded(page: Page):
     assert seen is None, "the workspace shell appeared in the DOM before the redirect"
 
 
+# FS-83 Gap 2: install a pagehide listener that captures
+# document.documentElement.style.visibility the moment /workspace is being
+# navigated away from (whether by the no-token redirect or by Playwright's
+# teardown). sessionStorage survives the same-origin redirect, so the value
+# can be read from /?next=/workspace. A MutationObserver on html.style does
+# not work: observer callbacks are microtask-async and the no-token branch
+# starts the navigation before the microtask queue drains. Overriding
+# location.replace via Object.defineProperty also does not work in Chromium
+# because Location.replace is non-configurable.
+_PAGEHIDE_PROBE = """
+(() => {
+  if (location.pathname !== '/workspace') return;
+  if (window.__fs83PagehideProbe) return;
+  window.__fs83PagehideProbe = true;
+  window.addEventListener('pagehide', () => {
+    try {
+      sessionStorage.setItem(
+        '__fs83_leave_vis',
+        (document.documentElement && document.documentElement.style.visibility) || ''
+      );
+    } catch (_) {}
+  });
+})();
+"""
+
+
+@given("the browser records html style changes")
+def step_install_pagehide_probe(page: Page):
+    page.add_init_script(_PAGEHIDE_PROBE)
+
+
+@then("the first recorded html style change set visibility to hidden")
+def step_first_style_hidden(page: Page):
+    # Reads the visibility value captured in /workspace's pagehide listener
+    # just before navigation. If the bootstrap set visibility:hidden before
+    # the token check, this reads 'hidden'; without that fix the no-token
+    # path navigates away with an empty visibility value.
+    vis = page.evaluate("sessionStorage.getItem('__fs83_leave_vis')")
+    assert vis is not None, (
+        "pagehide never fired on /workspace; did the redirect happen?"
+    )
+    assert vis == "hidden", (
+        f"visibility at page unload was {vis!r}, expected 'hidden' "
+        "(Gap 2: hide the shell before the token check)"
+    )
+
+
+# FS-83 Gap 3: fail-closed scenarios for /auth/verify. Stub the endpoint with
+# the desired status; the bootstrap must stay hidden and offer Retry.
+@given("a real session token is stored")
+def step_real_token_stored(page: Page, token_login):
+    token_login()
+
+
+@given(parsers.parse('the backend will answer GET "{path}" with status {status:d}'))
+def step_stub_get_status(page: Page, path: str, status: int):
+    page.route(f"**{path}", lambda route: route.fulfill(status=status, body=""))
+
+
+@given(parsers.parse('the backend aborts GET "{path}"'))
+def step_abort_get(page: Page, path: str):
+    page.route(f"**{path}", lambda route: route.abort())
+
+
+@given(parsers.parse('the backend will answer GET "{path}" with status {first:d} then {second:d}'))
+def step_stub_get_then(page: Page, path: str, first: int, second: int):
+    # One-shot stub: first call returns `first`, every subsequent call returns `second`.
+    # Shared state lives on the Page via a Python-side counter because page.route
+    # handlers are closures.
+    counter = {"n": 0}
+
+    def handler(route):
+        counter["n"] += 1
+        status = first if counter["n"] == 1 else second
+        route.fulfill(status=status, body="")
+
+    page.route(f"**{path}", handler)
+
+
+@then("the session-check message is shown")
+def step_session_check_message(page: Page):
+    # The bootstrap writes the message with textContent; the UI test asserts
+    # visibility rather than exact text so the wording can evolve.
+    expect(page.locator("#fs83-session-status")).to_be_visible()
+
+
+@then("the Retry button is visible")
+def step_retry_visible(page: Page):
+    expect(page.locator("#fs83-retry-verify")).to_be_visible()
+
+
+@when("I click the Retry button")
+def step_click_retry(page: Page):
+    page.locator("#fs83-retry-verify").click()
+
+
 @given(parsers.parse('I have sent "{text}" from the agent box'))
 def step_have_sent(page: Page, text: str):
     page.fill("#agent-input", text)
