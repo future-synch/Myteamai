@@ -140,8 +140,16 @@ selectKB('kb-match-w11');
 // with next=<current path>, so sign-in returns to this page (FS-76 blocker A).
 // The inline bootstrap in workspace.html also gates the page before any paint;
 // this is a defence-in-depth check for when workspace.js executes anyway.
+// FS-83 Gap 4: after the redirect is kicked off, throw so the rest of this
+// file does not run. The browser's navigation is asynchronous, so without
+// the throw workspace.js would continue to initialise listeners, probes and
+// timers against a page about to be unloaded — some of which race the
+// navigation and the inline bootstrap's overlay.
 const TOKEN = localStorage.getItem('token');
-if (!TOKEN) window.location.replace('/?next=' + location.pathname);
+if (!TOKEN) {
+  window.location.replace('/?next=' + location.pathname);
+  throw new Error('workspace.js: no session token, bootstrap aborted');
+}
 
 // Explicit sign out from the account menu: no next param, back to a clean login.
 function signOut(){

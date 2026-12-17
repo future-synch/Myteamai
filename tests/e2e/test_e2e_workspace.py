@@ -212,6 +212,146 @@ def step_hold_backend(page: Page, held_routes: list[Route], path: str):
     page.route(f"**{path}", lambda route: held_routes.append(route))
 
 
+# FS-83: hold a GET for auth/verify, so the test can observe the shell while the
+# roundtrip is still in flight (POST version above is used by the register flow).
+@given(parsers.parse('the backend holds GET "{path}" until I let it through'))
+def step_hold_backend_get(page: Page, held_routes: list[Route], path: str):
+    page.route(f"**{path}", lambda route: held_routes.append(route))
+
+
+# FS-83: install a MutationObserver before the first navigation that flags
+# sessionStorage the moment any workspace shell node appears in the DOM.
+# sessionStorage survives the bootstrap's same-origin redirect, so a flag set
+# on /workspace is still readable after Playwright lands on /?next=/workspace.
+# Request-based assertions on /static/workspace.* don't work here: Chromium's
+# speculative preloader fetches the URLs even when the inline bootstrap calls
+# location.replace and the parser never reaches the <script> tag.
+_SHELL_WATCHER = """
+(() => {
+  if (window.__fs83ShellWatcher) return;
+  window.__fs83ShellWatcher = true;
+  const SELECTOR = '.topbar, .shell, #agent-input, [data-form=register]';
+  const flag = () => {
+    try { sessionStorage.setItem('__fs83_shell_seen', '1'); } catch (_) {}
+  };
+  const check = () => {
+    if (document.querySelector(SELECTOR)) flag();
+  };
+  check();
+  new MutationObserver(check).observe(document, {
+    childList: true, subtree: true,
+  });
+})();
+"""
+
+
+@given("the browser records any paint of the workspace shell")
+def step_record_shell_paint(page: Page):
+    page.add_init_script(_SHELL_WATCHER)
+
+
+@then("the workspace shell was never recorded")
+def step_shell_never_recorded(page: Page):
+    seen = page.evaluate("sessionStorage.getItem('__fs83_shell_seen')")
+    assert seen is None, "the workspace shell appeared in the DOM before the redirect"
+
+
+# FS-83 Gap 2: install a pagehide listener that captures
+# document.documentElement.style.visibility the moment /workspace is being
+# navigated away from (whether by the no-token redirect or by Playwright's
+# teardown). sessionStorage survives the same-origin redirect, so the value
+# can be read from /?next=/workspace. A MutationObserver on html.style does
+# not work: observer callbacks are microtask-async and the no-token branch
+# starts the navigation before the microtask queue drains. Overriding
+# location.replace via Object.defineProperty also does not work in Chromium
+# because Location.replace is non-configurable.
+_PAGEHIDE_PROBE = """
+(() => {
+  if (location.pathname !== '/workspace') return;
+  if (window.__fs83PagehideProbe) return;
+  window.__fs83PagehideProbe = true;
+  window.addEventListener('pagehide', () => {
+    try {
+      sessionStorage.setItem(
+        '__fs83_leave_vis',
+        (document.documentElement && document.documentElement.style.visibility) || ''
+      );
+    } catch (_) {}
+  });
+})();
+"""
+
+
+@given("the browser records html style changes")
+def step_install_pagehide_probe(page: Page):
+    page.add_init_script(_PAGEHIDE_PROBE)
+
+
+@then("the first recorded html style change set visibility to hidden")
+def step_first_style_hidden(page: Page):
+    # Reads the visibility value captured in /workspace's pagehide listener
+    # just before navigation. If the bootstrap set visibility:hidden before
+    # the token check, this reads 'hidden'; without that fix the no-token
+    # path navigates away with an empty visibility value.
+    vis = page.evaluate("sessionStorage.getItem('__fs83_leave_vis')")
+    assert vis is not None, (
+        "pagehide never fired on /workspace; did the redirect happen?"
+    )
+    assert vis == "hidden", (
+        f"visibility at page unload was {vis!r}, expected 'hidden' "
+        "(Gap 2: hide the shell before the token check)"
+    )
+
+
+# FS-83 Gap 3: fail-closed scenarios for /auth/verify. Stub the endpoint with
+# the desired status; the bootstrap must stay hidden and offer Retry.
+@given("a real session token is stored")
+def step_real_token_stored(page: Page, token_login):
+    token_login()
+
+
+@given(parsers.parse('the backend will answer GET "{path}" with status {status:d}'))
+def step_stub_get_status(page: Page, path: str, status: int):
+    page.route(f"**{path}", lambda route: route.fulfill(status=status, body=""))
+
+
+@given(parsers.parse('the backend aborts GET "{path}"'))
+def step_abort_get(page: Page, path: str):
+    page.route(f"**{path}", lambda route: route.abort())
+
+
+@given(parsers.parse('the backend will answer GET "{path}" with status {first:d} then {second:d}'))
+def step_stub_get_then(page: Page, path: str, first: int, second: int):
+    # One-shot stub: first call returns `first`, every subsequent call returns `second`.
+    # Shared state lives on the Page via a Python-side counter because page.route
+    # handlers are closures.
+    counter = {"n": 0}
+
+    def handler(route):
+        counter["n"] += 1
+        status = first if counter["n"] == 1 else second
+        route.fulfill(status=status, body="")
+
+    page.route(f"**{path}", handler)
+
+
+@then("the session-check message is shown")
+def step_session_check_message(page: Page):
+    # The bootstrap writes the message with textContent; the UI test asserts
+    # visibility rather than exact text so the wording can evolve.
+    expect(page.locator("#fs83-session-status")).to_be_visible()
+
+
+@then("the Retry button is visible")
+def step_retry_visible(page: Page):
+    expect(page.locator("#fs83-retry-verify")).to_be_visible()
+
+
+@when("I click the Retry button")
+def step_click_retry(page: Page):
+    page.locator("#fs83-retry-verify").click()
+
+
 @given(parsers.parse('I have sent "{text}" from the agent box'))
 def step_have_sent(page: Page, text: str):
     page.fill("#agent-input", text)
@@ -686,20 +826,10 @@ def step_no_horizontal_scroll(page: Page):
 # FS-76 John comment 11514: new steps for demo blockers A, B and John's points
 # ===========================================================================
 
-# ---- When: login page and workspace navigation ----------------------------
-
-@when(parsers.parse('I open the login page at "{path_and_query}"'))
-def step_open_login_at(page: Page, path_and_query: str):
-    page.goto(path_and_query)
-    expect(page.locator("#submitBtn")).to_be_visible()
-
-
-@when("I fill in and submit the login form as the agent")
-def step_fill_submit_login(page: Page, agent_credentials):
-    page.fill("#email", agent_credentials.email)
-    page.fill("#password", agent_credentials.password)
-    page.click("#submitBtn")
-
+# ---- When: workspace navigation -------------------------------------------
+# Steps "I open the login page at ..." and "I fill in and submit the login
+# form as the agent" are shared and live in conftest.py (FS-83 moved them so
+# the FS-75 /chat feature can use them too).
 
 @when("I open the workspace")
 def step_open_workspace_plain(page: Page):
@@ -727,6 +857,18 @@ def step_on_workspace_page(page: Page):
 @then(parsers.parse('the current URL path and query are "{expected}"'))
 def step_current_url_pq(page: Page, base_url: str, expected: str):
     expect(page).to_have_url(f"{base_url}{expected}")
+
+
+# FS-83: the shell must not paint while the token is still being validated;
+# the bootstrap in workspace.html sets visibility:hidden on <html> for that
+# window. This checks the live inline style, not the computed style, because
+# the test observes the state while /auth/verify is held.
+@then("the document element is hidden")
+def step_document_hidden(page: Page):
+    visibility = page.evaluate("document.documentElement.style.visibility")
+    assert visibility == "hidden", (
+        f"document.documentElement.style.visibility is {visibility!r}, expected 'hidden'"
+    )
 
 
 # ---- When: register form, Gmail draft checkbox ---------------------------

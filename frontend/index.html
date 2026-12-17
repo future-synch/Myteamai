@@ -142,12 +142,23 @@
           const data = await res.json();
           localStorage.setItem('token', data.access_token);
           localStorage.setItem('role', data.role);
-          // FS-76 blocker A: honour ?next=<path> for the pages we actually serve;
-          // anything else (cross-origin, unknown path) falls back to /chat so the
-          // login page cannot be turned into an open redirect.
+          // FS-83: the default landing is /workspace. /chat stays reachable via
+          // ?next=/chat. safeNext() rejects anything that is not a same-origin
+          // path on the allowlist: full URLs, protocol-relative URLs (//host),
+          // any scheme (javascript:, data:), backslash variants, and paths not
+          // explicitly allowed. Anything rejected falls back to /workspace
+          // rather than becoming the destination, so the login page cannot be
+          // turned into an open redirect even if the allowlist grows later.
           const ALLOWED = new Set(['/workspace', '/chat']);
+          function safeNext(raw) {
+            if (typeof raw !== 'string' || raw.length === 0) return null;
+            if (raw.charAt(0) !== '/') return null;
+            if (raw.charAt(1) === '/' || raw.charAt(1) === '\\') return null;
+            if (raw.indexOf(':') !== -1 || raw.indexOf('\\') !== -1) return null;
+            return ALLOWED.has(raw) ? raw : null;
+          }
           const next = new URLSearchParams(window.location.search).get('next') || '';
-          window.location.href = ALLOWED.has(next) ? next : '/chat';
+          window.location.href = safeNext(next) || '/workspace';
         } else {
           globalErr.textContent = 'Invalid email or password.';
         }

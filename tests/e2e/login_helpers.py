@@ -43,19 +43,23 @@ def sign_in_through_login_page(
     page: Page,
     credentials: Credentials,
     *,
-    wait_for_chat: bool = True,
+    wait_for_landing: Optional[str] = "/workspace",
 ) -> None:
     """Fill in and submit the real login form at ``/``.
 
-    With ``wait_for_chat=False`` it returns right after the click, for tests that
-    expect the login to be refused.
+    FS-83: the default post-login landing is ``/workspace``. Tests that want
+    ``/chat`` sign in through ``/?next=/chat`` using the shared
+    "I open the login page at" step instead of this helper.
+
+    With ``wait_for_landing=None`` the helper returns right after the click,
+    for tests that expect the login to be refused and stay on ``/``.
     """
     page.goto("/")
     page.fill("#email", credentials.email)
     page.fill("#password", credentials.password)
     page.click("#submitBtn")
-    if wait_for_chat:
-        expect(page).to_have_url(re.compile(r"/chat$"))
+    if wait_for_landing is not None:
+        expect(page).to_have_url(re.compile(re.escape(wait_for_landing) + r"$"))
 
 
 def seed_session(page: Page, credentials: Credentials) -> str:

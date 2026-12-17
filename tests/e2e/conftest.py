@@ -116,10 +116,18 @@ def agent_credentials() -> Credentials:
 
 @pytest.fixture
 def ui_login(page, agent_credentials: Credentials):
-    """Callable: sign in through the real login page (for tests about login)."""
-    def _ui_login(credentials: Credentials | None = None, *, wait_for_chat: bool = True) -> None:
+    """Callable: sign in through the real login page (for tests about login).
+
+    FS-83: ``wait_for_landing`` defaults to ``"/workspace"``. Pass ``None`` for
+    scenarios that expect the login to be refused (the page stays on ``/``).
+    """
+    def _ui_login(
+        credentials: Credentials | None = None,
+        *,
+        wait_for_landing: str | None = "/workspace",
+    ) -> None:
         sign_in_through_login_page(
-            page, credentials or agent_credentials, wait_for_chat=wait_for_chat
+            page, credentials or agent_credentials, wait_for_landing=wait_for_landing
         )
 
     return _ui_login
@@ -168,7 +176,7 @@ def step_sign_in_as_agent(ui_login):
 @when("I try to sign in through the login page with a wrong password")
 def step_sign_in_with_wrong_password(ui_login, agent_credentials: Credentials):
     wrong = Credentials(agent_credentials.email, "not-the-password")
-    ui_login(wrong, wait_for_chat=False)
+    ui_login(wrong, wait_for_landing=None)
 
 
 @when(parsers.parse('I click "{label}"'))
@@ -257,3 +265,27 @@ def step_post_sent_without_dispatch(sent_requests, path: str):
 def step_posts_in_order(sent_requests, first: str, second: str):
     posts = [r.path for r in sent_requests if r.method == "POST"]
     assert posts == [first, second], f"POST requests were {posts}"
+
+
+@then(parsers.parse('no request to "{path}" was made'))
+def step_no_request_to(sent_requests, path: str):
+    hits = [r for r in sent_requests if r.path == path]
+    assert hits == [], f"the page requested {path} ({[r.method for r in hits]})"
+
+
+# ---------------------------------------------------------------------------
+# Shared login-page steps (used by both e2e_workspace.feature for FS-76 and
+# e2e_current_chat.feature for FS-75 after FS-83 changed the default landing).
+# ---------------------------------------------------------------------------
+
+@when(parsers.parse('I open the login page at "{path_and_query}"'))
+def step_open_login_at(page: Page, path_and_query: str):
+    page.goto(path_and_query)
+    expect(page.locator("#submitBtn")).to_be_visible()
+
+
+@when("I fill in and submit the login form as the agent")
+def step_fill_submit_login(page: Page, agent_credentials: Credentials):
+    page.fill("#email", agent_credentials.email)
+    page.fill("#password", agent_credentials.password)
+    page.click("#submitBtn")
