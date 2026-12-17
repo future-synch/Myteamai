@@ -111,11 +111,24 @@ Other things the steps do:
 - Form fields are found by `data-field` and `data-err` attributes inside `[data-form=welcome]` or `[data-form=register]`, because several forms can be open in one thread. Result cards carry `.agent-result-card`, `.agent-confirmation`, `.agent-info`, `.agent-error` and `.agent-fn-label`.
 - The control for "nothing was sent" (TS Test 12 equivalent) is the registration-through-the-real-app scenario, which shows the same request is sent when the form is valid.
 
+### Testing the login gate (FS-83)
+
+The `/workspace` auth gate is proven by five kinds of scenario in `e2e_workspace.feature`:
+
+- **Default landing and allowlisted return paths.** `Signing in from / with no next lands on /workspace`, `.../?next=/chat lands on /chat`. The login page's `safeNext()` honours `?next=<same-origin path on {/workspace, /chat}>` and falls back to `/workspace` for everything else — off-allowlist paths, cross-origin URLs, protocol-relative URLs, backslash variants, `javascript:` and `data:` schemes — each has a dedicated scenario.
+- **401 return-to.** `A 401 while registering preserves the return-to-/workspace after sign-in` drives `/bot/register-applicant` via a stubbed 401 and asserts the login page honours `?next=/workspace`.
+- **Shell never paints on the no-token path.** Two complementary scenarios. The first installs a `MutationObserver` via `page.add_init_script` and asserts no workspace shell node ever appears in the DOM; the second hooks the `pagehide` event and asserts `document.documentElement.style.visibility === 'hidden'` at the moment the document is unloaded — which proves Gap 2 (the bootstrap hides the shell before even reading the token). `sessionStorage` carries the recorded values across the same-origin redirect.
+- **Invalid token held at /auth/verify.** The GET variant `the backend holds GET "/auth/verify" until I let it through` observes the live `style.visibility` while the roundtrip is in flight. After `When I let the held request through`, the scenario asserts the browser is on `/?next=/workspace` with localStorage cleared.
+- **Fail closed.** Three Gap 3 scenarios stub `/auth/verify` with 500, with an abort, and with 500-then-200 followed by a Retry click. All assert `#fs83-session-status` and (for the error ones) `#fs83-retry-verify` are visible, the shell stays hidden, and the token stays in localStorage because the server problem is not a reason to log the agent out.
+
+Request-based assertions on `/static/workspace.*` do not work here: Chromium's speculative preloader fetches assets referenced in `<head>` even when the inline bootstrap immediately calls `location.replace`, and `MutationObserver` callbacks fire asynchronously after the microtask queue drains, which is too late for the no-token redirect. The `pagehide` hook and the shell-selector observer are the only reliable observables for the pre-redirect window.
+
 ### Gotchas
 
 - **Import-time config.** The app reads `JWT_SECRET`, `ALLOWED_ORIGINS` and `DEV_PORTAL_ID` when `app.auth` / `app.main` are first imported, and mounts `frontend/` only if the cwd is the repo root. The fixture sets the environment first, `chdir`s to the repo root for the session, and patches `app.auth.SECRET_KEY` directly in case the module was imported earlier by another test. `ALLOWED_ORIGINS` is set to the test origin but is not needed: the UI is same-origin, so CORS is never exercised. Do not rely on these tests for CORS behaviour.
 - **`DEV_PORTAL_ID`** defaults to the FutureSynch dev sandbox ID (same default as `tests/conftest.py`) unless you export one. It is only an identifier: with no API key, no HubSpot client is ever built.
 - Shared steps live in `tests/e2e/conftest.py`; steps used by one feature live next to its `scenarios(...)` call. pytest-bdd resolves both.
+- **Login landing default is `/workspace` since FS-83.** `tests/e2e/login_helpers.py`'s `sign_in_through_login_page` takes `wait_for_landing` (default `"/workspace"`, pass `None` for refused-login tests, or `"/chat"` if the scenario opens the page at `/?next=/chat` first). The old `wait_for_chat` boolean has been removed.
 
 ---
 
