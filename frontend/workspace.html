@@ -2,16 +2,18 @@
 <html lang="en"><head><meta charset="UTF-8">
 
 <script>
-// FS-76 blocker A: gate the page before anything else in <head> loads. No token
-// or a token the server rejects (GET /auth/verify) must land on the login page
-// with next=/workspace, so sign-in brings the agent back here. The page stays
-// invisible while we verify, so a bad token never paints the workspace UI.
+// FS-76 blocker A + FS-83 Gap 2: gate the page before anything else in <head>
+// loads. The very first statement hides the document, BEFORE the token check,
+// so a no-token navigation cannot flash the workspace shell between parse and
+// redirect. Then: no token -> redirect; token present -> /auth/verify.
 (function () {
+  document.documentElement.style.visibility = 'hidden';
+
   var LOGIN = '/?next=' + location.pathname;
   var token = null;
   try { token = localStorage.getItem('token'); } catch (e) {}
   if (!token) { location.replace(LOGIN); return; }
-  document.documentElement.style.visibility = 'hidden';
+
   fetch('/auth/verify', { headers: { 'Authorization': 'Bearer ' + token } })
     .then(function (r) {
       if (r.status === 401) {
