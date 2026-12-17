@@ -2,10 +2,22 @@
 <html lang="en"><head><meta charset="UTF-8">
 
 <script>
-// FS-76 blocker A + FS-83 Gap 2: gate the page before anything else in <head>
-// loads. The very first statement hides the document, BEFORE the token check,
-// so a no-token navigation cannot flash the workspace shell between parse and
-// redirect. Then: no token -> redirect; token present -> /auth/verify.
+// FS-76 blocker A + FS-83 Gaps 2 and 3. Gate the page before anything else
+// in <head> loads:
+//   * First statement hides <html>, BEFORE reading the token, so the no-
+//     token branch cannot flash the shell between parse and redirect.
+//   * No token -> redirect to /?next=/workspace.
+//   * Token present -> GET /auth/verify. Fail CLOSED:
+//       2xx  -> remove the status overlay, unhide the shell.
+//       401  -> clear localStorage, redirect to /?next=/workspace.
+//       any other status, or a network error -> keep the shell hidden,
+//       show a message and a Retry button that re-runs verify. Retry is
+//       essential because Render's free plan can take ~50s to wake up.
+// This script runs in <head>, before <body> exists, and /auth/verify can
+// resolve quickly (stub, cache); so we track an authState variable and
+// any deferred render that would downgrade the current state is skipped.
+// Everything written into the overlay goes in with textContent — no user,
+// HubSpot or card-derived string is rendered.
 (function () {
   document.documentElement.style.visibility = 'hidden';
 
@@ -14,16 +26,93 @@
   try { token = localStorage.getItem('token'); } catch (e) {}
   if (!token) { location.replace(LOGIN); return; }
 
-  fetch('/auth/verify', { headers: { 'Authorization': 'Bearer ' + token } })
-    .then(function (r) {
-      if (r.status === 401) {
-        try { localStorage.clear(); } catch (e) {}
-        location.replace(LOGIN);
-      } else {
-        document.documentElement.style.visibility = '';
-      }
-    })
-    .catch(function () { document.documentElement.style.visibility = ''; });
+  var authState = 'idle';  // 'idle' -> 'checking' -> 'error' | 'ok'; 'ok' hides overlay.
+
+  function whenBodyReady(fn) {
+    if (document.body) fn();
+    else document.addEventListener('DOMContentLoaded', fn);
+  }
+
+  function ensureStatus() {
+    var el = document.getElementById('fs83-session-status');
+    if (el) return el;
+    el = document.createElement('div');
+    el.id = 'fs83-session-status';
+    el.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;'
+      + 'align-items:center;justify-content:center;background:#f4f6f9;color:#1a1a2e;'
+      + 'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'
+      + 'font-size:14px;z-index:2147483647;visibility:visible;';
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function clearChildren(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+  function renderChecking() {
+    // Only render if we're still waiting on verify; if the state has moved
+    // on to 'error' or 'ok' between the time the DOMContentLoaded listener
+    // was registered and the time it fired, this must be a no-op.
+    if (authState !== 'checking') return;
+    var el = ensureStatus();
+    clearChildren(el);
+    var p = document.createElement('div');
+    p.textContent = 'Checking your session…';
+    el.appendChild(p);
+    var sub = document.createElement('div');
+    sub.style.cssText = 'margin-top:6px;font-size:12px;color:#6b7280;';
+    sub.textContent = 'The server can take up to a minute to wake.';
+    el.appendChild(sub);
+  }
+
+  function renderError() {
+    if (authState !== 'error') return;
+    var el = ensureStatus();
+    clearChildren(el);
+    var p = document.createElement('div');
+    p.textContent = 'Could not verify your session.';
+    el.appendChild(p);
+    var btn = document.createElement('button');
+    btn.id = 'fs83-retry-verify';
+    btn.type = 'button';
+    btn.textContent = 'Retry';
+    btn.style.cssText = 'margin-top:12px;padding:6px 14px;background:#4f46e5;'
+      + 'color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:14px;';
+    btn.addEventListener('click', verify);
+    el.appendChild(btn);
+  }
+
+  function removeStatus() {
+    var el = document.getElementById('fs83-session-status');
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function verify() {
+    document.documentElement.style.visibility = 'hidden';
+    authState = 'checking';
+    whenBodyReady(renderChecking);
+    fetch('/auth/verify', { headers: { 'Authorization': 'Bearer ' + token } })
+      .then(function (r) {
+        if (r.status === 401) {
+          try { localStorage.clear(); } catch (e) {}
+          location.replace(LOGIN);
+          return;
+        }
+        if (r.ok) {
+          authState = 'ok';
+          removeStatus();
+          document.documentElement.style.visibility = '';
+          return;
+        }
+        authState = 'error';
+        whenBodyReady(renderError);
+      })
+      .catch(function () {
+        authState = 'error';
+        whenBodyReady(renderError);
+      });
+  }
+
+  verify();
 })();
 </script>
 
